@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      refresh_metadata:
+        description: Refresh cached LeetCode difficulty metadata for this run
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -13,7 +19,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 scripts/generate_assets.py
+      - name: Restore LeetCode metadata cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/leetcode-problems.json
+          key: leetcode-metadata-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            leetcode-metadata-${{ runner.os }}-
+      - name: Generate README graphics
+        env:
+          REFRESH_METADATA: ${{ inputs.refresh_metadata }}
+        run: |
+          if [ "$REFRESH_METADATA" = "true" ]; then
+            python3 scripts/generate_assets.py --refresh-metadata
+          else
+            python3 scripts/generate_assets.py
+          fi
+      - name: Save LeetCode metadata cache
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/leetcode-problems.json
+          key: leetcode-metadata-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Publish graphics to the output branch
         run: |
           cd dist

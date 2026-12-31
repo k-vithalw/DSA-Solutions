@@ -31,7 +31,13 @@ It shows **how I think through a problem**, what I learn from it and how I impro
 
 ## 📊 Progress
 
+**Planned target (not the total number of LeetCode problems):** 585 questions across 39 topics — 390 Easy, 195 Medium, 0 Hard.
+
 <img src="https://raw.githubusercontent.com/k-vithalw/DSA-Solutions/output/progress.svg" width="100%" alt="Problems solved and topics started, updated automatically" />
+
+<img src="https://raw.githubusercontent.com/k-vithalw/DSA-Solutions/output/difficulty.svg" width="100%" alt="Solved questions by Easy, Medium, and Hard difficulty" />
+
+<sub>Difficulty metadata adapted from the [Doocs LeetCode community](https://github.com/doocs/leetcode), as published by [Oleg Shulyakov on Hugging Face](https://huggingface.co/datasets/olegshulyakov/doocs-leetcode-solutions), under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).</sub>
 
 ## 🔄 My Workflow
 

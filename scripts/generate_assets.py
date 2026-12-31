@@ -1,16 +1,39 @@
 """Builds README graphics from the solutions in this repository."""
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import math
+import re
 from pathlib import Path
 from xml.sax.saxutils import escape
-import re
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
-GOAL = 150          # target number of solutions
 TOTAL_TOPICS = 39   # planned topic folders
+EASY_PER_TOPIC = 10
+MEDIUM_PER_TOPIC = 5
+HARD_PER_TOPIC = 0
+PLANNED_TARGETS = {
+    "Easy": TOTAL_TOPICS * EASY_PER_TOPIC,
+    "Medium": TOTAL_TOPICS * MEDIUM_PER_TOPIC,
+    "Hard": TOTAL_TOPICS * HARD_PER_TOPIC,
+}
+GOAL = sum(PLANNED_TARGETS.values())
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "dist"
+CACHE_FILE = ROOT / ".cache" / "leetcode-problems.json"
+METADATA_DATASET = "olegshulyakov/doocs-leetcode-solutions"
+METADATA_FILTER_URL = "https://datasets-server.huggingface.co/filter"
+METADATA_SOURCE_URL = f"https://huggingface.co/datasets/{METADATA_DATASET}"
+METADATA_TTL = timedelta(days=30)
+METADATA_TIMEOUT = 20
+ID_PATTERN = re.compile(r"^#([1-9]\d*)\s+(.+)$")
 W = 840
 BG, HEAD, LINE, TEXT, MUTED = "#0f2027", "#203a43", "#2c5364", "#ffffff", "#a9c1cc"
 ACCENT, GREEN, ORANGE = "#36bcf7", "#3fdc8a", "#ffa116"
+DIFFICULTY_COLORS = {"Easy": GREEN, "Medium": "#f4c542", "Hard": "#ff5b5b"}
 
 
 def text(x, y, s, size=15, color=TEXT, weight=400, anchor="start"):
@@ -30,12 +53,231 @@ def save(name, height, body):
 
 def count_topics():
     topics = []
+    solutions = []
     for folder in ROOT.iterdir():
         match = re.match(r"^(\d+)\.\s*(.+)$", folder.name)
         if folder.is_dir() and match:
-            solved = len(list(folder.rglob("*.java")))
+            files = sorted(folder.rglob("*.java"))
+            solved = len(files)
             topics.append((int(match[1]), match[2].title(), solved))
-    return sorted(topics)
+            solutions.extend(files)
+    return sorted(topics), sorted(solutions)
+
+
+def metadata_timestamp(record):
+    try:
+        fetched_at = datetime.fromisoformat(record["fetched_at"].replace("Z", "+00:00"))
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise ValueError("Invalid fetched_at timestamp in LeetCode metadata cache.") from error
+    if fetched_at.tzinfo is None:
+        raise ValueError("Cached LeetCode metadata timestamp must include a timezone.")
+    return fetched_at
+
+
+def load_metadata_cache():
+    if not CACHE_FILE.exists():
+        return {}, False
+
+    try:
+        cache = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise RuntimeError(f"Could not read LeetCode metadata cache {CACHE_FILE}: {error}") from error
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        print(f"Warning: discarding corrupted LeetCode metadata cache {CACHE_FILE}: {error}")
+        return {}, True
+
+    if (not isinstance(cache, dict) or type(cache.get("schema_version")) is not int
+            or cache["schema_version"] != 1):
+        print(f"Warning: discarding unsupported LeetCode metadata cache format: {CACHE_FILE}")
+        return {}, True
+    problems = cache.get("problems")
+    if not isinstance(problems, dict):
+        print(f"Warning: discarding malformed LeetCode metadata cache: {CACHE_FILE}")
+        return {}, True
+
+    validated = {}
+    rejected_entries = False
+    for problem_id, record in problems.items():
+        if not re.fullmatch(r"[1-9]\d*", problem_id):
+            print(f"Warning: rejecting cache entry with invalid LeetCode ID key {problem_id!r}.")
+            rejected_entries = True
+            continue
+
+        numeric_id = int(problem_id)
+        if (not isinstance(record, dict) or type(record.get("id")) is not int
+                or record["id"] != numeric_id
+                or not isinstance(record.get("title"), str) or not record["title"].strip()
+                or not isinstance(record.get("difficulty"), str)
+                or record["difficulty"] not in DIFFICULTY_COLORS
+                or not isinstance(record.get("fetched_at"), str)):
+            print(f"Warning: rejecting mismatched or malformed cache entry for LeetCode ID {numeric_id}.")
+            rejected_entries = True
+            continue
+        try:
+            metadata_timestamp(record)
+        except ValueError:
+            print(f"Warning: rejecting cache entry with invalid timestamp for LeetCode ID {numeric_id}.")
+            rejected_entries = True
+            continue
+        validated[numeric_id] = record
+    return validated, rejected_entries
+
+
+def save_metadata_cache(problems):
+    CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    cache = {
+        "schema_version": 1,
+        "source": METADATA_SOURCE_URL,
+        "license": "CC BY-SA 4.0",
+        "problems": {str(problem_id): problems[problem_id] for problem_id in sorted(problems)},
+    }
+    temporary_file = CACHE_FILE.with_suffix(".json.tmp")
+    temporary_file.write_text(json.dumps(cache, indent=2) + "\n", encoding="utf-8")
+    temporary_file.replace(CACHE_FILE)
+
+
+def fetch_problem_metadata(problem_id):
+    failures = []
+    for split in ("train", "test"):
+        query = urlencode({
+            "dataset": METADATA_DATASET,
+            "config": "problems",
+            "split": split,
+            "where": f'"id"={problem_id}',
+            "offset": 0,
+            "length": 1,
+        })
+        request = Request(
+            f"{METADATA_FILTER_URL}?{query}",
+            headers={"User-Agent": "DSA-Solutions-progress-dashboard"},
+        )
+        try:
+            with urlopen(request, timeout=METADATA_TIMEOUT) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError) as error:
+            failures.append(f"{split}: {error}")
+            continue
+
+        if not isinstance(payload, dict):
+            failures.append(f"{split}: response is not a JSON object")
+            continue
+        rows = payload.get("rows")
+        if not isinstance(rows, list):
+            failures.append(f"{split}: response has no rows list")
+            continue
+        if not rows:
+            continue
+        if len(rows) != 1 or not isinstance(rows[0], dict) or not isinstance(rows[0].get("row"), dict):
+            failures.append(f"{split}: response did not contain exactly one problem record")
+            continue
+
+        row = rows[0]["row"]
+        if type(row.get("id")) is not int or row["id"] != problem_id:
+            failures.append(f"{split}: returned problem ID did not match {problem_id}")
+            continue
+        title = row.get("title")
+        difficulty = row.get("difficulty")
+        if (not isinstance(title, str) or not title.strip()
+                or not isinstance(difficulty, str) or difficulty not in DIFFICULTY_COLORS):
+            failures.append(f"{split}: invalid title or difficulty for problem ID {problem_id}")
+            continue
+        return {
+            "id": problem_id,
+            "title": title.strip(),
+            "difficulty": difficulty,
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    if failures:
+        raise RuntimeError("; ".join(failures))
+    return None
+
+
+def metadata_is_fresh(record, now):
+    age = now - metadata_timestamp(record)
+    return timedelta(0) <= age < METADATA_TTL
+
+
+def resolve_problem_metadata(problem_ids, force_refresh=False):
+    cache, rejected_entries = load_metadata_cache()
+    resolved = {}
+    now = datetime.now(timezone.utc)
+    changed = rejected_entries or not CACHE_FILE.exists()
+
+    for problem_id in sorted(problem_ids):
+        cached = cache.get(problem_id)
+        if cached and not force_refresh and metadata_is_fresh(cached, now):
+            resolved[problem_id] = cached
+            continue
+
+        try:
+            metadata = fetch_problem_metadata(problem_id)
+        except (RuntimeError, HTTPError, URLError, TimeoutError, OSError) as error:
+            message = f"Could not refresh LeetCode ID {problem_id}: {error}"
+            if cached:
+                print(f"Warning: {message}; using cached metadata.")
+                resolved[problem_id] = cached
+            else:
+                print(f"Warning: {message}; leaving it unclassified.")
+            continue
+
+        if metadata is None:
+            message = f"LeetCode ID {problem_id} is not present in the metadata dataset."
+            if cached:
+                print(f"Warning: {message}; using cached metadata.")
+                resolved[problem_id] = cached
+            else:
+                print(f"Warning: {message}")
+            continue
+
+        cache[problem_id] = metadata
+        resolved[problem_id] = metadata
+        changed = True
+
+    if changed:
+        save_metadata_cache(cache)
+    return resolved
+
+
+def problem_id_from_filename(path):
+    match = ID_PATTERN.fullmatch(path.stem)
+    if not match or not match.group(2).strip():
+        return None
+    return int(match.group(1))
+
+
+def count_difficulties(solutions, force_refresh=False):
+    counts = {difficulty: 0 for difficulty in DIFFICULTY_COLORS}
+    ids_by_path = {}
+    paths_by_id = {}
+    unclassified = {}
+
+    for path in solutions:
+        relative_path = path.relative_to(ROOT).as_posix()
+        problem_id = problem_id_from_filename(path)
+        if problem_id is None:
+            unclassified[relative_path] = "filename must use '#<LeetCode_ID> <Problem Name>.java'"
+            continue
+        ids_by_path[relative_path] = problem_id
+        paths_by_id.setdefault(problem_id, []).append(relative_path)
+
+    for problem_id, paths in sorted(paths_by_id.items()):
+        if len(paths) > 1:
+            print(f"Warning: duplicate LeetCode ID {problem_id}: {', '.join(paths)}")
+
+    metadata_by_id = resolve_problem_metadata(paths_by_id, force_refresh)
+    for relative_path, problem_id in ids_by_path.items():
+        metadata = metadata_by_id.get(problem_id)
+        if metadata is None:
+            unclassified[relative_path] = f"no reliable metadata for LeetCode ID {problem_id}"
+        else:
+            counts[metadata["difficulty"]] += 1
+
+    if unclassified:
+        print(f"Unclassified solution files: {len(unclassified)}")
+        for relative_path, reason in sorted(unclassified.items()):
+            print(f"  {relative_path}: {reason}")
+    return counts, len(unclassified)
 
 
 def ring(cx, value, total, label, color):
@@ -69,6 +311,41 @@ def progress(topics):
     if not started:
         body.append(text(W / 2, 250, "First solutions coming soon", 14, MUTED, 400, "middle"))
     save("progress.svg", height, body)
+
+
+def difficulty_ring(counts, total_solved, unclassified):
+    classified = sum(counts.values())
+    cx, cy, radius = 190, 126, 72
+    circumference = 2 * math.pi * radius
+    active = [name for name in DIFFICULTY_COLORS if counts[name]]
+    gap = 4
+    usable = max(circumference - gap * len(active), 0)
+    height = 252
+    body = [rect(1, 1, W - 2, height - 2, BG, 18, LINE),
+            text(390, 66, "Solved by difficulty", 20, TEXT, 700),
+            text(390, 88, f"Percentages use {classified} classified; unclassified: {unclassified}", 13, MUTED)]
+    body.append(f'<circle cx="{cx}" cy="{cy}" r="{radius}" fill="none" stroke="{HEAD}" stroke-width="18"/>')
+
+    offset = 0
+    for name in active:
+        segment = usable * counts[name] / classified
+        body.append(
+            f'<circle cx="{cx}" cy="{cy}" r="{radius}" fill="none" '
+            f'stroke="{DIFFICULTY_COLORS[name]}" stroke-width="18" '
+            f'stroke-dasharray="{segment:.3f} {circumference - segment:.3f}" '
+            f'stroke-dashoffset="{-offset:.3f}" transform="rotate(-90 {cx} {cy})"/>'
+        )
+        offset += segment + gap
+
+    body += [text(cx, cy + 7, total_solved, 38, TEXT, 700, "middle"),
+             text(cx, cy + 29, "total solved", 13, MUTED, 400, "middle")]
+    for i, name in enumerate(DIFFICULTY_COLORS):
+        y = 124 + i * 37
+        percentage = counts[name] / classified * 100 if classified else 0
+        body += [f'<circle cx="398" cy="{y - 5}" r="7" fill="{DIFFICULTY_COLORS[name]}"/>',
+                 text(416, y, name, 16, TEXT, 600),
+                 text(790, y, f"{counts[name]} ({percentage:.1f}%)", 16, TEXT, 700, "end")]
+    save("difficulty.svg", height, body)
 
 
 def why():
@@ -115,10 +392,21 @@ def notes():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Generate the README progress graphics.")
+    parser.add_argument(
+        "--refresh-metadata",
+        action="store_true",
+        help="Refresh cached difficulty metadata for solution IDs, even if it is less than 30 days old.",
+    )
+    args = parser.parse_args()
+
     OUT.mkdir(exist_ok=True)
-    topics = count_topics()
+    topics, solutions = count_topics()
+    difficulties, unclassified = count_difficulties(solutions, args.refresh_metadata)
+    solved = sum(topic[2] for topic in topics)
     progress(topics)
+    difficulty_ring(difficulties, solved, unclassified)
     why()
     workflow()
     notes()
-    print("Solutions counted:", sum(t[2] for t in topics))
+    print("Solutions counted:", solved)
