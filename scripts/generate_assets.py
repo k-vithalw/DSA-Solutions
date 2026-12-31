@@ -345,8 +345,14 @@ def difficulty_ring(counts, total_solved, unclassified):
                     f'{circumference - segment:.3f}" transform="rotate(-90 {cx} {cy})"/>'
                 )
 
-    body += [text(cx, cy + 1, total_solved, 27, TEXT, 700, "middle"),
-             text(cx, cy + 19, "solved", 11, MUTED, 400, "middle")]
+    number_text = str(total_solved)
+    digit_count = max(len(number_text.lstrip("-")), 1)
+    inner_diameter = 2 * (radii["Hard"] - stroke_width / 2)
+    number_size = 27 if digit_count <= 3 else inner_diameter * 0.92 / (0.64 * digit_count)
+    number_y = cy + 1
+    label_y = max(number_y + 13, number_y + number_size * 0.59 + 2)
+    body += [text(cx, number_y, number_text, number_size, TEXT, 700, "middle"),
+             text(cx, label_y, "solved", 11, MUTED, 400, "middle")]
     for i, name in enumerate(DIFFICULTY_COLORS):
         y = 111 + i * 46
         target = PLANNED_TARGETS[name]
