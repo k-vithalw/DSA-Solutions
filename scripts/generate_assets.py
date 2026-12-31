@@ -314,37 +314,46 @@ def progress(topics):
 
 
 def difficulty_ring(counts, total_solved, unclassified):
-    classified = sum(counts.values())
-    cx, cy, radius = 190, 126, 72
-    circumference = 2 * math.pi * radius
-    active = [name for name in DIFFICULTY_COLORS if counts[name]]
-    gap = 4
-    usable = max(circumference - gap * len(active), 0)
+    cx, cy = 180, 126
+    radii = {"Easy": 76, "Medium": 54, "Hard": 32}
+    stroke_width = 10
     height = 252
     body = [rect(1, 1, W - 2, height - 2, BG, 18, LINE),
-            text(390, 66, "Solved by difficulty", 20, TEXT, 700),
-            text(390, 88, f"Percentages use {classified} classified; unclassified: {unclassified}", 13, MUTED)]
-    body.append(f'<circle cx="{cx}" cy="{cy}" r="{radius}" fill="none" stroke="{HEAD}" stroke-width="18"/>')
+            text(310, 58, "Solved by difficulty", 20, TEXT, 700),
+            text(310, 81, f"Unclassified: {unclassified} | Percentages use planned targets", 13, MUTED)]
 
-    offset = 0
-    for name in active:
-        segment = usable * counts[name] / classified
+    for name, radius in radii.items():
+        target = PLANNED_TARGETS[name]
+        circumference = 2 * math.pi * radius
         body.append(
             f'<circle cx="{cx}" cy="{cy}" r="{radius}" fill="none" '
-            f'stroke="{DIFFICULTY_COLORS[name]}" stroke-width="18" '
-            f'stroke-dasharray="{segment:.3f} {circumference - segment:.3f}" '
-            f'stroke-dashoffset="{-offset:.3f}" transform="rotate(-90 {cx} {cy})"/>'
+            f'stroke="{HEAD}" stroke-width="{stroke_width}"/>'
         )
-        offset += segment + gap
+        if target:
+            progress = min(counts[name] / target, 1)
+            if progress >= 1:
+                body.append(
+                    f'<circle cx="{cx}" cy="{cy}" r="{radius}" fill="none" '
+                    f'stroke="{DIFFICULTY_COLORS[name]}" stroke-width="{stroke_width}"/>'
+                )
+            elif progress:
+                segment = circumference * progress
+                body.append(
+                    f'<circle cx="{cx}" cy="{cy}" r="{radius}" fill="none" '
+                    f'stroke="{DIFFICULTY_COLORS[name]}" stroke-width="{stroke_width}" '
+                    f'stroke-linecap="round" stroke-dasharray="{segment:.3f} '
+                    f'{circumference - segment:.3f}" transform="rotate(-90 {cx} {cy})"/>'
+                )
 
-    body += [text(cx, cy + 7, total_solved, 38, TEXT, 700, "middle"),
-             text(cx, cy + 29, "total solved", 13, MUTED, 400, "middle")]
+    body += [text(cx, cy + 1, total_solved, 27, TEXT, 700, "middle"),
+             text(cx, cy + 19, "solved", 11, MUTED, 400, "middle")]
     for i, name in enumerate(DIFFICULTY_COLORS):
-        y = 124 + i * 37
-        percentage = counts[name] / classified * 100 if classified else 0
-        body += [f'<circle cx="398" cy="{y - 5}" r="7" fill="{DIFFICULTY_COLORS[name]}"/>',
-                 text(416, y, name, 16, TEXT, 600),
-                 text(790, y, f"{counts[name]} ({percentage:.1f}%)", 16, TEXT, 700, "end")]
+        y = 111 + i * 46
+        target = PLANNED_TARGETS[name]
+        percentage = f"{counts[name] / target * 100:.1f}%" if target else "N/A"
+        body += [f'<circle cx="316" cy="{y - 5}" r="6" fill="{DIFFICULTY_COLORS[name]}"/>',
+                 text(332, y, name, 16, TEXT, 600),
+                 text(790, y, f"{counts[name]} / {target} ({percentage})", 15, TEXT, 600, "end")]
     save("difficulty.svg", height, body)
 
 
