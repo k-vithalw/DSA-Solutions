@@ -1,4 +1,4 @@
-class Solution {
+class MaxProfit {
     public int maxProfit(int[] prices) {
 
 
