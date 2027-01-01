@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import math
 import re
+import time
 from pathlib import Path
 from xml.sax.saxutils import escape
 from urllib.error import HTTPError, URLError
@@ -28,12 +29,18 @@ METADATA_DATASET = "olegshulyakov/doocs-leetcode-solutions"
 METADATA_FILTER_URL = "https://datasets-server.huggingface.co/filter"
 METADATA_SOURCE_URL = f"https://huggingface.co/datasets/{METADATA_DATASET}"
 METADATA_TTL = timedelta(days=30)
-METADATA_TIMEOUT = 20
+METADATA_TIMEOUT = 8
+METADATA_RETRIES = 1
+METADATA_RETRY_DELAY = 0.5
 ID_PATTERN = re.compile(r"^#([1-9]\d*)\s+(.+)$")
 W = 840
 BG, HEAD, LINE, TEXT, MUTED = "#0f2027", "#203a43", "#2c5364", "#ffffff", "#a9c1cc"
 ACCENT, GREEN, ORANGE = "#36bcf7", "#3fdc8a", "#ffa116"
 DIFFICULTY_COLORS = {"Easy": GREEN, "Medium": "#f4c542", "Hard": "#ff5b5b"}
+KNOWN_PROBLEM_METADATA = {
+    1: ("Two Sum", "Easy"),
+    11: ("Container With Most Water", "Medium"),
+}
 
 
 def text(x, y, s, size=15, color=TEXT, weight=400, anchor="start"):
@@ -136,6 +143,20 @@ def save_metadata_cache(problems):
     temporary_file.replace(CACHE_FILE)
 
 
+def fallback_problem_metadata(problem_id):
+    known_problem = KNOWN_PROBLEM_METADATA.get(problem_id)
+    if known_problem is None:
+        return None
+    title, difficulty = known_problem
+    return {
+        "id": problem_id,
+        "title": title,
+        "difficulty": difficulty,
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "origin": "built-in fallback",
+    }
+
+
 def fetch_problem_metadata(problem_id):
     failures = []
     for split in ("train", "test"):
@@ -151,11 +172,23 @@ def fetch_problem_metadata(problem_id):
             f"{METADATA_FILTER_URL}?{query}",
             headers={"User-Agent": "DSA-Solutions-progress-dashboard"},
         )
-        try:
-            with urlopen(request, timeout=METADATA_TIMEOUT) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError) as error:
-            failures.append(f"{split}: {error}")
+        request_failed = False
+        for attempt in range(METADATA_RETRIES + 1):
+            try:
+                with urlopen(request, timeout=METADATA_TIMEOUT) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                break
+            except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError) as error:
+                failures.append(f"{split}: {error}")
+                retryable = not isinstance(error, HTTPError) or error.code in {
+                    408, 429, 500, 502, 503, 504,
+                }
+                if not retryable or attempt >= METADATA_RETRIES:
+                    request_failed = True
+                    break
+                time.sleep(METADATA_RETRY_DELAY * (2 ** attempt))
+
+        if request_failed:
             continue
 
         if not isinstance(payload, dict):
@@ -210,24 +243,26 @@ def resolve_problem_metadata(problem_ids, force_refresh=False):
             resolved[problem_id] = cached
             continue
 
+        fallback = fallback_problem_metadata(problem_id)
         try:
             metadata = fetch_problem_metadata(problem_id)
         except (RuntimeError, HTTPError, URLError, TimeoutError, OSError) as error:
+            metadata = None
             message = f"Could not refresh LeetCode ID {problem_id}: {error}"
-            if cached:
-                print(f"Warning: {message}; using cached metadata.")
-                resolved[problem_id] = cached
-            else:
-                print(f"Warning: {message}; leaving it unclassified.")
-            continue
+        else:
+            message = f"LeetCode ID {problem_id} is not present in the metadata dataset."
 
         if metadata is None:
-            message = f"LeetCode ID {problem_id} is not present in the metadata dataset."
             if cached:
                 print(f"Warning: {message}; using cached metadata.")
                 resolved[problem_id] = cached
+            elif fallback:
+                print(f"Warning: {message}; using built-in fallback metadata.")
+                resolved[problem_id] = fallback
+                cache[problem_id] = fallback
+                changed = True
             else:
-                print(f"Warning: {message}")
+                print(f"Warning: {message}; leaving it unclassified.")
             continue
 
         cache[problem_id] = metadata
@@ -319,6 +354,9 @@ def difficulty_ring(counts, total_solved, unclassified):
     stroke_width = 10
     height = 252
     body = [rect(1, 1, W - 2, height - 2, BG, 18, LINE),
+            '<defs><filter id="difficulty-glow" x="-50%" y="-50%" width="200%" height="200%">'
+            '<feGaussianBlur stdDeviation="2.5" result="blur"/>'
+            '<feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>',
             text(310, 58, "Solved by difficulty", 20, TEXT, 700),
             text(310, 81, f"Unclassified: {unclassified} | Percentages use planned targets", 13, MUTED)]
 
@@ -334,7 +372,8 @@ def difficulty_ring(counts, total_solved, unclassified):
             if progress >= 1:
                 body.append(
                     f'<circle cx="{cx}" cy="{cy}" r="{radius}" fill="none" '
-                    f'stroke="{DIFFICULTY_COLORS[name]}" stroke-width="{stroke_width}"/>'
+                    f'stroke="{DIFFICULTY_COLORS[name]}" stroke-width="{stroke_width}" '
+                    'filter="url(#difficulty-glow)"/>'
                 )
             elif progress:
                 segment = circumference * progress
@@ -342,7 +381,8 @@ def difficulty_ring(counts, total_solved, unclassified):
                     f'<circle cx="{cx}" cy="{cy}" r="{radius}" fill="none" '
                     f'stroke="{DIFFICULTY_COLORS[name]}" stroke-width="{stroke_width}" '
                     f'stroke-linecap="round" stroke-dasharray="{segment:.3f} '
-                    f'{circumference - segment:.3f}" transform="rotate(-90 {cx} {cy})"/>'
+                    f'{circumference - segment:.3f}" transform="rotate(-90 {cx} {cy})" '
+                    'filter="url(#difficulty-glow)"/>'
                 )
 
     number_text = str(total_solved)
@@ -418,6 +458,10 @@ if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     topics, solutions = count_topics()
     difficulties, unclassified = count_difficulties(solutions, args.refresh_metadata)
+    if unclassified:
+        raise RuntimeError(
+            f"Refusing to generate README graphics with {unclassified} unclassified solution file(s)."
+        )
     solved = sum(topic[2] for topic in topics)
     progress(topics)
     difficulty_ring(difficulties, solved, unclassified)
