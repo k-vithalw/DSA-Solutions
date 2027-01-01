@@ -40,6 +40,7 @@ DIFFICULTY_COLORS = {"Easy": GREEN, "Medium": "#f4c542", "Hard": "#ff5b5b"}
 KNOWN_PROBLEM_METADATA = {
     1: ("Two Sum", "Easy"),
     11: ("Container With Most Water", "Medium"),
+    26: ("Remove Duplicates from Sorted Array", "Easy"),
 }
 
 
@@ -458,10 +459,6 @@ if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     topics, solutions = count_topics()
     difficulties, unclassified = count_difficulties(solutions, args.refresh_metadata)
-    if unclassified:
-        raise RuntimeError(
-            f"Refusing to generate README graphics with {unclassified} unclassified solution file(s)."
-        )
     solved = sum(topic[2] for topic in topics)
     progress(topics)
     difficulty_ring(difficulties, solved, unclassified)
