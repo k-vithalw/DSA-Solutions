@@ -39,6 +39,8 @@ It shows **how I think through a problem**, what I learn from it and how I impro
 
 <sub>Difficulty metadata adapted from the [Doocs LeetCode community](https://github.com/doocs/leetcode), as published by [Oleg Shulyakov on Hugging Face](https://huggingface.co/datasets/olegshulyakov/doocs-leetcode-solutions), under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).</sub>
 
+For offline classification, add a Java comment such as `// Difficulty: Easy` to a solution; it overrides the automatic lookup. Without a comment, graphics use the LeetCode ID and cached metadata.
+
 ## 🔄 My Workflow
 
 <img src="https://raw.githubusercontent.com/k-vithalw/DSA-Solutions/output/workflow.svg" width="100%" alt="Understand, solve, submit, document, revise" />

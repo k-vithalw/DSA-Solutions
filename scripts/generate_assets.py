@@ -33,6 +33,9 @@ METADATA_TIMEOUT = 8
 METADATA_RETRIES = 1
 METADATA_RETRY_DELAY = 0.5
 ID_PATTERN = re.compile(r"^#([1-9]\d*)\s+(.+)$")
+DIFFICULTY_ANNOTATION_PATTERN = re.compile(
+    r"^\s*//\s*Difficulty\s*:\s*([A-Za-z]+)\s*$", re.IGNORECASE | re.MULTILINE
+)
 W = 840
 BG, HEAD, LINE, TEXT, MUTED = "#0f2027", "#203a43", "#2c5364", "#ffffff", "#a9c1cc"
 ACCENT, GREEN, ORANGE = "#36bcf7", "#3fdc8a", "#ffa116"
@@ -282,27 +285,60 @@ def problem_id_from_filename(path):
     return int(match.group(1))
 
 
+def difficulty_from_solution(path):
+    matches = DIFFICULTY_ANNOTATION_PATTERN.findall(path.read_text(encoding="utf-8"))
+    if not matches:
+        return None
+
+    difficulties = {match.capitalize() for match in matches}
+    if len(difficulties) != 1 or not difficulties.issubset(DIFFICULTY_COLORS):
+        print(f"Warning: ignoring invalid or conflicting difficulty annotation in {path}.")
+        return None
+    return difficulties.pop()
+
+
 def count_difficulties(solutions, force_refresh=False):
     counts = {difficulty: 0 for difficulty in DIFFICULTY_COLORS}
     ids_by_path = {}
     paths_by_id = {}
+    manual_difficulties = {}
+    ids_needing_metadata = set()
     unclassified = {}
 
     for path in solutions:
         relative_path = path.relative_to(ROOT).as_posix()
+        manual_difficulty = difficulty_from_solution(path)
         problem_id = problem_id_from_filename(path)
         if problem_id is None:
-            unclassified[relative_path] = "filename must use '#<LeetCode_ID> <Problem Name>.java'"
+            if manual_difficulty:
+                manual_difficulties[relative_path] = manual_difficulty
+            else:
+                unclassified[relative_path] = (
+                    "filename must use '#<LeetCode_ID> <Problem Name>.java' "
+                    "or include a '// Difficulty: Easy|Medium|Hard' comment"
+                )
             continue
         ids_by_path[relative_path] = problem_id
         paths_by_id.setdefault(problem_id, []).append(relative_path)
+        if manual_difficulty:
+            manual_difficulties[relative_path] = manual_difficulty
+        else:
+            ids_needing_metadata.add(problem_id)
 
     for problem_id, paths in sorted(paths_by_id.items()):
         if len(paths) > 1:
             print(f"Warning: duplicate LeetCode ID {problem_id}: {', '.join(paths)}")
 
-    metadata_by_id = resolve_problem_metadata(paths_by_id, force_refresh)
+    metadata_by_id = (
+        resolve_problem_metadata(ids_needing_metadata, force_refresh)
+        if ids_needing_metadata else {}
+    )
+    for difficulty in manual_difficulties.values():
+        counts[difficulty] += 1
+
     for relative_path, problem_id in ids_by_path.items():
+        if relative_path in manual_difficulties:
+            continue
         metadata = metadata_by_id.get(problem_id)
         if metadata is None:
             unclassified[relative_path] = f"no reliable metadata for LeetCode ID {problem_id}"
